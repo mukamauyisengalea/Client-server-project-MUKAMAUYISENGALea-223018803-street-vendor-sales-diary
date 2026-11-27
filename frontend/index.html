@@ -1,0 +1,601 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Street Vendor Sales Diary</title>
+  <!-- Load Supabase JS client from CDN -->
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <style>
+    /* Theme color variables */
+    :root {
+      --bg: #f4f6f9;
+      --card: #ffffff;
+      --text: #1e293b;
+      --muted: #64748b;
+      --primary: #0f766e;
+      --primary-hover: #115e59;
+      --danger: #dc2626;
+      --border: #e2e8f0;
+    }
+
+    /* Global reset */
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      font-family: system-ui, -apple-system, sans-serif;
+    }
+
+    body {
+      background: var(--bg);
+      color: var(--text);
+      padding: 24px;
+    }
+
+    .container {
+      max-width: 1100px;
+      margin: 0 auto;
+    }
+
+    .hidden {
+      display: none !important;
+    }
+
+    /* Authentication box */
+    .auth-wrapper {
+      max-width: 420px;
+      margin: 60px auto;
+      background: var(--card);
+      padding: 28px;
+      border-radius: 14px;
+      border: 1px solid var(--border);
+      box-shadow: 0 4px 12px rgba(0, 0, 0, 0.05);
+    }
+
+    .auth-wrapper h1 {
+      font-size: 1.5rem;
+      color: var(--primary);
+      margin-bottom: 6px;
+    }
+
+    .auth-wrapper p {
+      font-size: 0.9rem;
+      color: var(--muted);
+      margin-bottom: 20px;
+    }
+
+    .auth-actions {
+      display: flex;
+      gap: 10px;
+      margin-top: 8px;
+    }
+
+    /* Header & logged-in vendor info */
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      margin-bottom: 24px;
+    }
+
+    header h1 {
+      font-size: 1.6rem;
+      color: var(--primary);
+    }
+
+    .vendor-box {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      background: var(--card);
+      padding: 8px 14px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      font-size: 0.88rem;
+    }
+
+    /* Summary cards grid */
+    .summary-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      gap: 16px;
+      margin-bottom: 24px;
+    }
+
+    .stat-card {
+      background: var(--card);
+      padding: 18px;
+      border-radius: 12px;
+      border: 1px solid var(--border);
+      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
+    }
+
+    .stat-card span {
+      font-size: 0.85rem;
+      color: var(--muted);
+      display: block;
+      margin-bottom: 6px;
+    }
+
+    .stat-card strong {
+      font-size: 1.5rem;
+    }
+
+    .profit-pos {
+      color: var(--primary);
+    }
+
+    .profit-neg {
+      color: var(--danger);
+    }
+
+    /* Forms layout */
+    .forms-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+      gap: 20px;
+      margin-bottom: 28px;
+    }
+
+    .panel {
+      background: var(--card);
+      padding: 20px;
+      border-radius: 12px;
+      border: 1px solid var(--border);
+    }
+
+    .panel h2 {
+      font-size: 1.1rem;
+      margin-bottom: 14px;
+    }
+
+    .field {
+      margin-bottom: 12px;
+    }
+
+    .field label {
+      display: block;
+      font-size: 0.85rem;
+      color: var(--muted);
+      margin-bottom: 4px;
+    }
+
+    .field input {
+      width: 100%;
+      padding: 9px 10px;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      font-size: 0.95rem;
+    }
+
+    /* Buttons */
+    button {
+      cursor: pointer;
+      border: none;
+      border-radius: 8px;
+      padding: 10px 14px;
+      font-weight: 600;
+      font-size: 0.9rem;
+    }
+
+    .btn-primary {
+      background: var(--primary);
+      color: #fff;
+      width: 100%;
+    }
+
+    .btn-primary:hover {
+      background: var(--primary-hover);
+    }
+
+    .btn-secondary {
+      background: #e2e8f0;
+      color: var(--text);
+      width: 100%;
+    }
+
+    .btn-danger {
+      background: #fee2e2;
+      color: var(--danger);
+      padding: 6px 10px;
+      font-size: 0.8rem;
+    }
+
+    /* Tables layout */
+    .tables-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(460px, 1fr));
+      gap: 20px;
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.9rem;
+    }
+
+    th, td {
+      text-align: left;
+      padding: 10px 8px;
+      border-bottom: 1px solid var(--border);
+    }
+
+    th {
+      color: var(--muted);
+      font-size: 0.8rem;
+      text-transform: uppercase;
+    }
+
+    /* Feedback messages */
+    .msg {
+      margin-top: 10px;
+      font-size: 0.85rem;
+      min-height: 20px;
+    }
+
+    .msg.ok {
+      color: var(--primary);
+    }
+
+    .msg.err {
+      color: var(--danger);
+    }
+  </style>
+</head>
+<body>
+
+  <!-- Login / Sign Up View -->
+  <div id="authSection" class="auth-wrapper">
+    <h1>Street Vendor Sales Diary</h1>
+    <p>Sign in or create an account to manage your daily sales and expenses.</p>
+    <form id="loginForm">
+      <div class="field">
+        <label for="authEmail">Email Address</label>
+        <input id="authEmail" type="email" placeholder="vendor@example.com" required />
+      </div>
+      <div class="field">
+        <label for="authPassword">Password (min 6 characters)</label>
+        <input id="authPassword" type="password" placeholder="••••••••" minlength="6" required />
+      </div>
+      <div class="auth-actions">
+        <button type="submit" class="btn-primary">Sign In</button>
+        <button type="button" id="signUpBtn" class="btn-secondary">Sign Up</button>
+      </div>
+      <div id="authMsg" class="msg"></div>
+    </form>
+  </div>
+
+  <!-- Main Dashboard View (Hidden until authenticated) -->
+  <div id="appSection" class="container hidden">
+    <header>
+      <h1>Street Vendor Sales Diary</h1>
+      <div class="vendor-box">
+        <span id="vendorEmail"><strong>Vendor:</strong> —</span>
+        <button id="logoutBtn" class="btn-danger">Logout</button>
+      </div>
+    </header>
+
+    <!-- Summary cards for sales, expenses, and net profit -->
+    <section class="summary-grid">
+      <div class="stat-card">
+        <span>Total Sales (RWF)</span>
+        <strong id="totalSales">0</strong>
+      </div>
+      <div class="stat-card">
+        <span>Total Expenses (RWF)</span>
+        <strong id="totalExpenses">0</strong>
+      </div>
+      <div class="stat-card">
+        <span>Net Profit (RWF)</span>
+        <strong id="netProfit" class="profit-pos">0</strong>
+      </div>
+    </section>
+
+    <!-- Data entry forms for sales and expenses -->
+    <section class="forms-grid">
+      <form class="panel" id="saleForm">
+        <h2>Record a Sale</h2>
+        <div class="field">
+          <label for="itemName">Item name (item_name)</label>
+          <input id="itemName" type="text" placeholder="e.g. Mandazi" required />
+        </div>
+        <div class="field">
+          <label for="quantity">Quantity (quantity)</label>
+          <input id="quantity" type="number" min="1" value="1" required />
+        </div>
+        <div class="field">
+          <label for="unitPrice">Unit price (unit_price - RWF)</label>
+          <input id="unitPrice" type="number" min="1" placeholder="e.g. 500" required />
+        </div>
+        <div class="field">
+          <label for="saleDate">Date (sale_date)</label>
+          <input id="saleDate" type="date" required />
+        </div>
+        <button type="submit" class="btn-primary">Save Sale</button>
+        <div id="saleMsg" class="msg"></div>
+      </form>
+
+      <form class="panel" id="expenseForm">
+        <h2>Record an Expense</h2>
+        <div class="field">
+          <label for="expenseNote">Description / Note (note)</label>
+          <input id="expenseNote" type="text" placeholder="e.g. Transport" required />
+        </div>
+        <div class="field">
+          <label for="expenseAmount">Amount (amount - RWF)</label>
+          <input id="expenseAmount" type="number" min="1" placeholder="e.g. 1500" required />
+        </div>
+        <div class="field">
+          <label for="spentOn">Date (spent_on)</label>
+          <input id="spentOn" type="date" required />
+        </div>
+        <button type="submit" class="btn-primary">Save Expense</button>
+        <div id="expenseMsg" class="msg"></div>
+      </form>
+    </section>
+
+    <!-- Recent sales and expenses tables -->
+    <section class="tables-grid">
+      <div class="panel">
+        <h2>Sales List</h2>
+        <table>
+          <thead>
+            <tr>
+              <th>Item</th>
+              <th>Qty</th>
+              <th>Total</th>
+              <th>Date</th>
+              <th>Action</th>
+            </tr>
+          </thead>
+          <tbody id="salesBody">
+            <tr><td colspan="5">Loading...</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="panel">
+        <h2>Expenses List</h2>
+        <table>
+          <thead>
+            <tr>
+              <th>Note</th>
+              <th>Amount</th>
+              <th>Date</th>
+              <th>Action</th>
+            </tr>
+          </thead>
+          <tbody id="expensesBody">
+            <tr><td colspan="4">Loading...</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+  </div>
+
+  <script>
+    // Supabase configuration from backend/.env
+    const SUPABASE_URL = "https://ebdtwghyfajlgvsvxhmw.supabase.co";
+    const SUPABASE_ANON_KEY = "sb_publishable_aaeJAJ9QmE3m7vT6j98-eQ_EllB-SYM";
+    const supabaseClient = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+
+    // Backend REST API base URL
+    const API_BASE = "http://127.0.0.1:8000/api";
+    let currentUser = null;
+
+    // Default date inputs to today's YYYY-MM-DD value
+    const today = new Date().toISOString().split("T")[0];
+    document.getElementById("saleDate").value = today;
+    document.getElementById("spentOn").value = today;
+
+    // Format numbers with thousands separators
+    function fmt(num) {
+      return Number(num || 0).toLocaleString("en-US");
+    }
+
+    // Display status or error messages
+    function setMsg(elId, text, isError = false) {
+      const el = document.getElementById(elId);
+      el.textContent = text;
+      el.className = "msg " + (isError ? "err" : "ok");
+    }
+
+    // Toggle between Login view and Dashboard view based on user session
+    function updateAuthUI(user) {
+      currentUser = user;
+      const authSection = document.getElementById("authSection");
+      const appSection = document.getElementById("appSection");
+
+      if (user) {
+        authSection.classList.add("hidden");
+        appSection.classList.remove("hidden");
+        document.getElementById("vendorEmail").innerHTML = `<strong>Vendor:</strong> ${user.email}`;
+        loadDashboard();
+      } else {
+        appSection.classList.add("hidden");
+        authSection.classList.remove("hidden");
+      }
+    }
+
+    // Handle Sign In with email and password
+    document.getElementById("loginForm").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      setMsg("authMsg", "Signing in...");
+      const email = document.getElementById("authEmail").value.trim();
+      const password = document.getElementById("authPassword").value;
+
+      const { data, error } = await supabaseClient.auth.signInWithPassword({ email, password });
+      if (error) {
+        setMsg("authMsg", error.message, true);
+      } else {
+        setMsg("authMsg", "");
+        updateAuthUI(data.user);
+      }
+    });
+
+    // Handle Sign Up (create a new vendor account)
+    document.getElementById("signUpBtn").addEventListener("click", async () => {
+      setMsg("authMsg", "Creating account...");
+      const email = document.getElementById("authEmail").value.trim();
+      const password = document.getElementById("authPassword").value;
+
+      if (!email || password.length < 6) {
+        setMsg("authMsg", "Enter a valid email and a password of at least 6 characters.", true);
+        return;
+      }
+
+      const { data, error } = await supabaseClient.auth.signUp({ email, password });
+      if (error) {
+        setMsg("authMsg", error.message, true);
+      } else if (data.session) {
+        setMsg("authMsg", "");
+        updateAuthUI(data.user);
+      } else {
+        setMsg("authMsg", "Account created! Please check your email or sign in now.");
+      }
+    });
+
+    // Handle Logout
+    document.getElementById("logoutBtn").addEventListener("click", async () => {
+      await supabaseClient.auth.signOut();
+      updateAuthUI(null);
+    });
+
+    // Fetch summary totals, sales list, and expenses list from Django API
+    async function loadDashboard() {
+      if (!currentUser) return;
+      try {
+        const [salesRes, expRes] = await Promise.all([
+          fetch(`${API_BASE}/sales/`),
+          fetch(`${API_BASE}/expenses/`)
+        ]);
+        const salesJson = await salesRes.json();
+        const expJson = await expRes.json();
+
+        const summary = salesJson.summary || expJson.summary || {};
+        document.getElementById("totalSales").textContent = fmt(summary.total_sales);
+        document.getElementById("totalExpenses").textContent = fmt(summary.total_expenses);
+
+        const profitEl = document.getElementById("netProfit");
+        const profitVal = Number(summary.profit || 0);
+        profitEl.textContent = fmt(profitVal);
+        profitEl.className = profitVal >= 0 ? "profit-pos" : "profit-neg";
+
+        // Filter records belonging to the logged-in vendor
+        const mySales = (salesJson.data || []).filter(s => s.user_id === currentUser.id);
+        const myExpenses = (expJson.data || []).filter(e => e.user_id === currentUser.id);
+
+        renderSales(mySales);
+        renderExpenses(myExpenses);
+      } catch (err) {
+        setMsg("saleMsg", "Unable to communicate with API. Check if Django is running.", true);
+      }
+    }
+
+    // Render sales rows into the sales table
+    function renderSales(items) {
+      const tbody = document.getElementById("salesBody");
+      if (!items.length) {
+        tbody.innerHTML = `<tr><td colspan="5">No sales recorded yet.</td></tr>`;
+        return;
+      }
+      tbody.innerHTML = items.map(s => `
+        <tr>
+          <td>${s.item_name}</td>
+          <td>${s.quantity}</td>
+          <td>${fmt(s.total_amount)}</td>
+          <td>${s.sale_date}</td>
+          <td><button class="btn-danger" onclick="deleteItem('sales', '${s.id}')">Delete</button></td>
+        </tr>
+      `).join("");
+    }
+
+    // Render expense rows into the expenses table
+    function renderExpenses(items) {
+      const tbody = document.getElementById("expensesBody");
+      if (!items.length) {
+        tbody.innerHTML = `<tr><td colspan="4">No expenses recorded yet.</td></tr>`;
+        return;
+      }
+      tbody.innerHTML = items.map(e => `
+        <tr>
+          <td>${e.note}</td>
+          <td>${fmt(e.amount)}</td>
+          <td>${e.spent_on}</td>
+          <td><button class="btn-danger" onclick="deleteItem('expenses', '${e.id}')">Delete</button></td>
+        </tr>
+      `).join("");
+    }
+
+    // Handle new sale form submission (POST /api/sales/)
+    document.getElementById("saleForm").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      setMsg("saleMsg", "Saving sale...");
+      const payload = {
+        user_id: currentUser.id,
+        item_name: document.getElementById("itemName").value.trim(),
+        quantity: Number(document.getElementById("quantity").value),
+        unit_price: Number(document.getElementById("unitPrice").value),
+        sale_date: document.getElementById("saleDate").value
+      };
+      const res = await fetch(`${API_BASE}/sales/`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload)
+      });
+      const data = await res.json();
+      if (res.ok) {
+        setMsg("saleMsg", "Sale saved successfully!");
+        e.target.reset();
+        document.getElementById("quantity").value = 1;
+        document.getElementById("saleDate").value = today;
+        loadDashboard();
+      } else {
+        setMsg("saleMsg", data.message || "Failed to save sale.", true);
+      }
+    });
+
+    // Handle new expense form submission (POST /api/expenses/)
+    document.getElementById("expenseForm").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      setMsg("expenseMsg", "Saving expense...");
+      const payload = {
+        user_id: currentUser.id,
+        note: document.getElementById("expenseNote").value.trim(),
+        amount: Number(document.getElementById("expenseAmount").value),
+        spent_on: document.getElementById("spentOn").value
+      };
+      const res = await fetch(`${API_BASE}/expenses/`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload)
+      });
+      const data = await res.json();
+      if (res.ok) {
+        setMsg("expenseMsg", "Expense saved successfully!");
+        e.target.reset();
+        document.getElementById("spentOn").value = today;
+        loadDashboard();
+      } else {
+        setMsg("expenseMsg", data.message || "Failed to save expense.", true);
+      }
+    });
+
+    // Delete a sale or expense record by ID
+    async function deleteItem(resource, id) {
+      const res = await fetch(`${API_BASE}/${resource}/${id}/`, { method: "DELETE" });
+      if (res.ok) {
+        loadDashboard();
+      }
+    }
+
+    // Check existing session on page load
+    supabaseClient.auth.getSession().then(({ data }) => {
+      updateAuthUI(data.session ? data.session.user : null);
+    });
+  </script>
+</body>
+</html>
