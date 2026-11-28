@@ -2,7 +2,7 @@
 
 import React, { useCallback, useEffect, useState } from "react";
 
-const API_BASE = process.env.NEXT_PUBLIC_API_BASE_URL || "http://127.0.0.1:8000";
+const API_BASE = process.env.NEXT_PUBLIC_API_BASE_URL || "https://client-server-project-mukamauyisengalea.onrender.com";
 
 const todayStr = () => new Date().toISOString().slice(0, 10);
 
