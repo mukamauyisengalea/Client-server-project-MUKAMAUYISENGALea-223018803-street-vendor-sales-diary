@@ -17,8 +17,74 @@ def _get_supabase_config():
     return url.rstrip("/"), key
 
 
-def _supabase_request(table, method="GET", query_params=None, payload=None):
-    """Helper to call Supabase PostgREST API directly using configured URL & KEY."""
+def _extract_bearer_token(request):
+    auth_header = (request.META.get("HTTP_AUTHORIZATION") or "").strip()
+    if auth_header.lower().startswith("bearer "):
+        token = auth_header[7:].strip()
+        if token:
+            return token
+    alt_token = (request.META.get("HTTP_X_SUPABASE_TOKEN") or "").strip()
+    return alt_token or None
+
+
+def _get_authenticated_vendor(request):
+    """Verify user's Supabase JWT via /auth/v1/user and return (vendor_id, token, error_response)."""
+    token = _extract_bearer_token(request)
+    if not token:
+        return None, None, JsonResponse(
+            {"status": "error", "message": "Authentication required: missing Bearer token."},
+            status=401,
+        )
+
+    supabase_url, supabase_key = _get_supabase_config()
+    if not supabase_url or not supabase_key:
+        return None, None, JsonResponse(
+            {"status": "error", "message": "SUPABASE_URL or SUPABASE_KEY is not configured on the server."},
+            status=500,
+        )
+
+    endpoint = f"{supabase_url}/auth/v1/user"
+    headers = {
+        "apikey": supabase_key,
+        "Authorization": f"Bearer {token}",
+    }
+    req = Request(endpoint, headers=headers, method="GET")
+
+    try:
+        with urlopen(req, timeout=15) as resp:
+            raw = resp.read().decode("utf-8")
+            user_data = json.loads(raw) if raw else {}
+            vendor_id = user_data.get("id")
+            if not vendor_id:
+                return None, None, JsonResponse(
+                    {"status": "error", "message": "Invalid user session from token."},
+                    status=401,
+                )
+            return str(vendor_id), token, None
+    except HTTPError as err:
+        raw = err.read().decode("utf-8")
+        try:
+            err_data = json.loads(raw)
+        except Exception:
+            err_data = {"message": raw or "Invalid or expired token."}
+        return None, None, JsonResponse(
+            {"status": "error", "message": err_data},
+            status=401,
+        )
+    except (TimeoutError, socket.timeout) as err:
+        return None, None, JsonResponse(
+            {"status": "error", "message": f"Auth verification timed out: {err}"},
+            status=504,
+        )
+    except URLError as err:
+        return None, None, JsonResponse(
+            {"status": "error", "message": f"Auth connection error: {err.reason}"},
+            status=502,
+        )
+
+
+def _supabase_request(table, method="GET", query_params=None, payload=None, user_token=None):
+    """Helper to call Supabase PostgREST API using user's JWT when available."""
     supabase_url, supabase_key = _get_supabase_config()
     if not supabase_url or not supabase_key:
         return 500, {"message": "SUPABASE_URL or SUPABASE_KEY is not configured on the server."}
@@ -27,9 +93,10 @@ def _supabase_request(table, method="GET", query_params=None, payload=None):
     if query_params:
         endpoint = f"{endpoint}?{urlencode(query_params)}"
 
+    bearer_token = user_token or supabase_key
     headers = {
         "apikey": supabase_key,
-        "Authorization": f"Bearer {supabase_key}",
+        "Authorization": f"Bearer {bearer_token}",
         "Content-Type": "application/json",
         "Prefer": "return=representation",
     }
@@ -161,24 +228,25 @@ def _apply_sorting_and_pagination(items, request, default_sort, allowed_sort_fie
     return paginated, meta, None
 
 
-def _compute_server_profit(user_id=None):
-    """Enforce server-side profit rule: profit = total_sales - total_expenses."""
-    params = {"select": "*"}
-    if user_id:
-        params["user_id"] = f"eq.{user_id}"
+def _row_sale_total(row):
+    qty = float(row.get("qty") if row.get("qty") is not None else (row.get("quantity") or 0))
+    price = float(row.get("price") if row.get("price") is not None else (row.get("unit_price") or 0))
+    return qty * price
 
-    sales_status, sales_data = _supabase_request("sales", method="GET", query_params=params)
+
+def _compute_server_profit(vendor_id, user_token):
+    """Enforce server-side profit rule for a single vendor: profit = total_sales - total_expenses."""
+    params = {"select": "*", "vendor_id": f"eq.{vendor_id}"}
+
+    sales_status, sales_data = _supabase_request("sales", method="GET", query_params=params, user_token=user_token)
     if sales_status >= 400:
         return None, (sales_status, sales_data)
 
-    exp_status, exp_data = _supabase_request("expenses", method="GET", query_params=params)
+    exp_status, exp_data = _supabase_request("expenses", method="GET", query_params=params, user_token=user_token)
     if exp_status >= 400:
         return None, (exp_status, exp_data)
 
-    total_sales = sum(
-        float(row.get("total_amount") or (float(row.get("quantity", 0)) * float(row.get("unit_price", 0))))
-        for row in sales_data
-    )
+    total_sales = sum(_row_sale_total(row) for row in sales_data)
     total_expenses = sum(float(row.get("amount") or 0) for row in exp_data)
     profit = total_sales - total_expenses
 
@@ -191,13 +259,13 @@ def _compute_server_profit(user_id=None):
 
 @csrf_exempt
 def sales_list(request):
-    if request.method == "GET":
-        user_id = request.GET.get("user_id")
-        params = {"select": "*"}
-        if user_id:
-            params["user_id"] = f"eq.{user_id}"
+    vendor_id, user_token, auth_err = _get_authenticated_vendor(request)
+    if auth_err:
+        return auth_err
 
-        status_code, data = _supabase_request("sales", method="GET", query_params=params)
+    if request.method == "GET":
+        params = {"select": "*", "vendor_id": f"eq.{vendor_id}"}
+        status_code, data = _supabase_request("sales", method="GET", query_params=params, user_token=user_token)
         if status_code >= 400:
             return JsonResponse({"status": "error", "message": data}, status=status_code)
 
@@ -205,12 +273,12 @@ def sales_list(request):
             data,
             request,
             default_sort="sale_date",
-            allowed_sort_fields={"sale_date", "item_name", "quantity", "unit_price", "total_amount", "created_at"},
+            allowed_sort_fields={"sale_date", "item", "qty", "price", "created_at"},
         )
         if err_msg:
             return JsonResponse({"status": "error", "message": err_msg}, status=400)
 
-        financials, fin_err = _compute_server_profit(user_id=user_id)
+        financials, fin_err = _compute_server_profit(vendor_id=vendor_id, user_token=user_token)
         if fin_err:
             return JsonResponse({"status": "error", "message": fin_err[1]}, status=fin_err[0])
 
@@ -226,36 +294,33 @@ def sales_list(request):
         if err:
             return JsonResponse({"status": "error", "message": err}, status=400)
 
-        item_name = str(body.get("item_name") or body.get("item") or "").strip()
-        if not item_name:
-            return JsonResponse({"status": "error", "message": "'item_name' is required."}, status=400)
+        item = str(body.get("item") or body.get("item_name") or "").strip()
+        if not item:
+            return JsonResponse({"status": "error", "message": "'item' is required."}, status=400)
 
-        raw_qty = body.get("quantity") if "quantity" in body else body.get("qty")
-        qty, qty_err = _parse_positive_number(raw_qty, "quantity", allow_zero=False)
+        raw_qty = body.get("qty") if "qty" in body else body.get("quantity")
+        qty, qty_err = _parse_positive_number(raw_qty, "qty", allow_zero=False)
         if qty_err:
             return JsonResponse({"status": "error", "message": qty_err}, status=400)
 
-        raw_price = body.get("unit_price") if "unit_price" in body else body.get("price")
-        unit_price, price_err = _parse_positive_number(raw_price, "unit_price", allow_zero=False)
+        raw_price = body.get("price") if "price" in body else body.get("unit_price")
+        price, price_err = _parse_positive_number(raw_price, "price", allow_zero=False)
         if price_err:
             return JsonResponse({"status": "error", "message": price_err}, status=400)
 
-        sale_date, date_err = _parse_date_str(body.get("sale_date"), "sale_date")
+        sale_date, date_err = _parse_date_str(body.get("sale_date") or date.today().isoformat(), "sale_date")
         if date_err:
             return JsonResponse({"status": "error", "message": date_err}, status=400)
 
-        total_amount = round(qty * unit_price, 2)
         record = {
-            "item_name": item_name,
-            "quantity": qty,
-            "unit_price": unit_price,
-            "total_amount": total_amount,
+            "vendor_id": vendor_id,
+            "item": item,
+            "qty": int(qty),
+            "price": price,
             "sale_date": sale_date,
         }
-        if body.get("user_id"):
-            record["user_id"] = str(body["user_id"]).strip()
 
-        status_code, data = _supabase_request("sales", method="POST", payload=record)
+        status_code, data = _supabase_request("sales", method="POST", payload=record, user_token=user_token)
         if status_code >= 400:
             bad_input_codes = {"22P02", "23502", "23503", "23505"}
             err_code = data.get("code") if isinstance(data, dict) else None
@@ -270,10 +335,14 @@ def sales_list(request):
 
 @csrf_exempt
 def sales_detail(request, sale_id):
-    query = {"id": f"eq.{sale_id}", "select": "*"}
+    vendor_id, user_token, auth_err = _get_authenticated_vendor(request)
+    if auth_err:
+        return auth_err
+
+    query = {"id": f"eq.{sale_id}", "vendor_id": f"eq.{vendor_id}", "select": "*"}
 
     if request.method == "GET":
-        status_code, data = _supabase_request("sales", method="GET", query_params=query)
+        status_code, data = _supabase_request("sales", method="GET", query_params=query, user_token=user_token)
         if status_code >= 400:
             return JsonResponse({"status": "error", "message": data}, status=status_code)
         if not data:
@@ -285,35 +354,34 @@ def sales_detail(request, sale_id):
         if err:
             return JsonResponse({"status": "error", "message": err}, status=400)
 
-        check_status, existing = _supabase_request("sales", method="GET", query_params=query)
+        check_status, existing = _supabase_request("sales", method="GET", query_params=query, user_token=user_token)
         if check_status >= 400:
             err_code = existing.get("code") if isinstance(existing, dict) else None
             return JsonResponse({"status": "error", "message": existing}, status=404 if err_code == "22P02" else check_status)
         if not existing:
             return JsonResponse({"status": "error", "message": f"Sale with id '{sale_id}' not found."}, status=404)
 
-        current = existing[0]
         updates = {}
 
-        if "item_name" in body or "item" in body:
-            item_name = str(body.get("item_name") or body.get("item") or "").strip()
-            if not item_name:
-                return JsonResponse({"status": "error", "message": "'item_name' cannot be empty."}, status=400)
-            updates["item_name"] = item_name
+        if "item" in body or "item_name" in body:
+            item = str(body.get("item") or body.get("item_name") or "").strip()
+            if not item:
+                return JsonResponse({"status": "error", "message": "'item' cannot be empty."}, status=400)
+            updates["item"] = item
 
-        if "quantity" in body or "qty" in body:
-            raw_qty = body.get("quantity") if "quantity" in body else body.get("qty")
-            qty, qty_err = _parse_positive_number(raw_qty, "quantity", allow_zero=False)
+        if "qty" in body or "quantity" in body:
+            raw_qty = body.get("qty") if "qty" in body else body.get("quantity")
+            qty, qty_err = _parse_positive_number(raw_qty, "qty", allow_zero=False)
             if qty_err:
                 return JsonResponse({"status": "error", "message": qty_err}, status=400)
-            updates["quantity"] = qty
+            updates["qty"] = int(qty)
 
-        if "unit_price" in body or "price" in body:
-            raw_price = body.get("unit_price") if "unit_price" in body else body.get("price")
-            unit_price, price_err = _parse_positive_number(raw_price, "unit_price", allow_zero=False)
+        if "price" in body or "unit_price" in body:
+            raw_price = body.get("price") if "price" in body else body.get("unit_price")
+            price, price_err = _parse_positive_number(raw_price, "price", allow_zero=False)
             if price_err:
                 return JsonResponse({"status": "error", "message": price_err}, status=400)
-            updates["unit_price"] = unit_price
+            updates["price"] = price
 
         if "sale_date" in body:
             sale_date, date_err = _parse_date_str(body.get("sale_date"), "sale_date")
@@ -324,11 +392,13 @@ def sales_detail(request, sale_id):
         if not updates:
             return JsonResponse({"status": "error", "message": "No valid fields provided for update."}, status=400)
 
-        final_qty = updates.get("quantity", current.get("quantity", 1))
-        final_price = updates.get("unit_price", current.get("unit_price", 0))
-        updates["total_amount"] = round(float(final_qty) * float(final_price), 2)
-
-        status_code, data = _supabase_request("sales", method="PATCH", query_params={"id": f"eq.{sale_id}"}, payload=updates)
+        status_code, data = _supabase_request(
+            "sales",
+            method="PATCH",
+            query_params={"id": f"eq.{sale_id}", "vendor_id": f"eq.{vendor_id}"},
+            payload=updates,
+            user_token=user_token,
+        )
         if status_code >= 400:
             return JsonResponse({"status": "error", "message": data}, status=status_code)
         if not data:
@@ -337,7 +407,12 @@ def sales_detail(request, sale_id):
         return JsonResponse({"status": "success", "data": data[0]}, status=200)
 
     if request.method == "DELETE":
-        status_code, data = _supabase_request("sales", method="DELETE", query_params={"id": f"eq.{sale_id}"})
+        status_code, data = _supabase_request(
+            "sales",
+            method="DELETE",
+            query_params={"id": f"eq.{sale_id}", "vendor_id": f"eq.{vendor_id}"},
+            user_token=user_token,
+        )
         if status_code >= 400:
             err_code = data.get("code") if isinstance(data, dict) else None
             return JsonResponse({"status": "error", "message": data}, status=404 if err_code == "22P02" else status_code)
@@ -350,13 +425,13 @@ def sales_detail(request, sale_id):
 
 @csrf_exempt
 def expenses_list(request):
-    if request.method == "GET":
-        user_id = request.GET.get("user_id")
-        params = {"select": "*"}
-        if user_id:
-            params["user_id"] = f"eq.{user_id}"
+    vendor_id, user_token, auth_err = _get_authenticated_vendor(request)
+    if auth_err:
+        return auth_err
 
-        status_code, data = _supabase_request("expenses", method="GET", query_params=params)
+    if request.method == "GET":
+        params = {"select": "*", "vendor_id": f"eq.{vendor_id}"}
+        status_code, data = _supabase_request("expenses", method="GET", query_params=params, user_token=user_token)
         if status_code >= 400:
             return JsonResponse({"status": "error", "message": data}, status=status_code)
 
@@ -369,7 +444,7 @@ def expenses_list(request):
         if err_msg:
             return JsonResponse({"status": "error", "message": err_msg}, status=400)
 
-        financials, fin_err = _compute_server_profit(user_id=user_id)
+        financials, fin_err = _compute_server_profit(vendor_id=vendor_id, user_token=user_token)
         if fin_err:
             return JsonResponse({"status": "error", "message": fin_err[1]}, status=fin_err[0])
 
@@ -393,19 +468,18 @@ def expenses_list(request):
         if amount_err:
             return JsonResponse({"status": "error", "message": amount_err}, status=400)
 
-        spent_on, date_err = _parse_date_str(body.get("spent_on"), "spent_on")
+        spent_on, date_err = _parse_date_str(body.get("spent_on") or date.today().isoformat(), "spent_on")
         if date_err:
             return JsonResponse({"status": "error", "message": date_err}, status=400)
 
         record = {
+            "vendor_id": vendor_id,
             "note": note,
             "amount": amount,
             "spent_on": spent_on,
         }
-        if body.get("user_id"):
-            record["user_id"] = str(body["user_id"]).strip()
 
-        status_code, data = _supabase_request("expenses", method="POST", payload=record)
+        status_code, data = _supabase_request("expenses", method="POST", payload=record, user_token=user_token)
         if status_code >= 400:
             bad_input_codes = {"22P02", "23502", "23503", "23505"}
             err_code = data.get("code") if isinstance(data, dict) else None
@@ -420,10 +494,14 @@ def expenses_list(request):
 
 @csrf_exempt
 def expenses_detail(request, expense_id):
-    query = {"id": f"eq.{expense_id}", "select": "*"}
+    vendor_id, user_token, auth_err = _get_authenticated_vendor(request)
+    if auth_err:
+        return auth_err
+
+    query = {"id": f"eq.{expense_id}", "vendor_id": f"eq.{vendor_id}", "select": "*"}
 
     if request.method == "GET":
-        status_code, data = _supabase_request("expenses", method="GET", query_params=query)
+        status_code, data = _supabase_request("expenses", method="GET", query_params=query, user_token=user_token)
         if status_code >= 400:
             return JsonResponse({"status": "error", "message": data}, status=status_code)
         if not data:
@@ -435,7 +513,7 @@ def expenses_detail(request, expense_id):
         if err:
             return JsonResponse({"status": "error", "message": err}, status=400)
 
-        check_status, existing = _supabase_request("expenses", method="GET", query_params=query)
+        check_status, existing = _supabase_request("expenses", method="GET", query_params=query, user_token=user_token)
         if check_status >= 400:
             err_code = existing.get("code") if isinstance(existing, dict) else None
             return JsonResponse({"status": "error", "message": existing}, status=404 if err_code == "22P02" else check_status)
@@ -464,7 +542,13 @@ def expenses_detail(request, expense_id):
         if not updates:
             return JsonResponse({"status": "error", "message": "No valid fields provided for update."}, status=400)
 
-        status_code, data = _supabase_request("expenses", method="PATCH", query_params={"id": f"eq.{expense_id}"}, payload=updates)
+        status_code, data = _supabase_request(
+            "expenses",
+            method="PATCH",
+            query_params={"id": f"eq.{expense_id}", "vendor_id": f"eq.{vendor_id}"},
+            payload=updates,
+            user_token=user_token,
+        )
         if status_code >= 400:
             return JsonResponse({"status": "error", "message": data}, status=status_code)
         if not data:
@@ -473,7 +557,12 @@ def expenses_detail(request, expense_id):
         return JsonResponse({"status": "success", "data": data[0]}, status=200)
 
     if request.method == "DELETE":
-        status_code, data = _supabase_request("expenses", method="DELETE", query_params={"id": f"eq.{expense_id}"})
+        status_code, data = _supabase_request(
+            "expenses",
+            method="DELETE",
+            query_params={"id": f"eq.{expense_id}", "vendor_id": f"eq.{vendor_id}"},
+            user_token=user_token,
+        )
         if status_code >= 400:
             err_code = data.get("code") if isinstance(data, dict) else None
             return JsonResponse({"status": "error", "message": data}, status=404 if err_code == "22P02" else status_code)
@@ -489,8 +578,11 @@ def profit_summary(request):
     if request.method != "GET":
         return JsonResponse({"status": "error", "message": "Method not allowed."}, status=405)
 
-    user_id = request.GET.get("user_id")
-    financials, err = _compute_server_profit(user_id=user_id)
+    vendor_id, user_token, auth_err = _get_authenticated_vendor(request)
+    if auth_err:
+        return auth_err
+
+    financials, err = _compute_server_profit(vendor_id=vendor_id, user_token=user_token)
     if err:
         return JsonResponse({"status": "error", "message": err[1]}, status=err[0])
 
@@ -502,7 +594,10 @@ def weekly_profit(request):
     if request.method != "GET":
         return JsonResponse({"status": "error", "message": "Method not allowed."}, status=405)
 
-    user_id = request.GET.get("user_id")
+    vendor_id, user_token, auth_err = _get_authenticated_vendor(request)
+    if auth_err:
+        return auth_err
+
     week_start_param = request.GET.get("week_start")
 
     if week_start_param:
@@ -515,15 +610,13 @@ def weekly_profit(request):
         end_date = date.today()
         start_date = end_date - timedelta(days=6)
 
-    params = {"select": "*"}
-    if user_id:
-        params["user_id"] = f"eq.{user_id}"
+    params = {"select": "*", "vendor_id": f"eq.{vendor_id}"}
 
-    sales_status, sales_data = _supabase_request("sales", method="GET", query_params=params)
+    sales_status, sales_data = _supabase_request("sales", method="GET", query_params=params, user_token=user_token)
     if sales_status >= 400:
         return JsonResponse({"status": "error", "message": sales_data}, status=sales_status)
 
-    exp_status, exp_data = _supabase_request("expenses", method="GET", query_params=params)
+    exp_status, exp_data = _supabase_request("expenses", method="GET", query_params=params, user_token=user_token)
     if exp_status >= 400:
         return JsonResponse({"status": "error", "message": exp_data}, status=exp_status)
 
@@ -539,10 +632,7 @@ def weekly_profit(request):
         if r.get("spent_on") and start_str <= r["spent_on"][:10] <= end_str
     ]
 
-    total_weekly_sales = sum(
-        float(r.get("total_amount") or (float(r.get("quantity", 0)) * float(r.get("unit_price", 0))))
-        for r in weekly_sales_rows
-    )
+    total_weekly_sales = sum(_row_sale_total(r) for r in weekly_sales_rows)
     total_weekly_expenses = sum(float(r.get("amount") or 0) for r in weekly_expense_rows)
     net_weekly_profit = total_weekly_sales - total_weekly_expenses
 
@@ -550,7 +640,7 @@ def weekly_profit(request):
     for offset in range(7):
         day_str = (start_date + timedelta(days=offset)).isoformat()
         day_sales = sum(
-            float(r.get("total_amount") or (float(r.get("quantity", 0)) * float(r.get("unit_price", 0))))
+            _row_sale_total(r)
             for r in weekly_sales_rows
             if r.get("sale_date", "")[:10] == day_str
         )
