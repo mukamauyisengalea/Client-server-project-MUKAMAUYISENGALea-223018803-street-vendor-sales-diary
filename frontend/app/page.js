@@ -2,7 +2,14 @@
 
 import React, { useCallback, useEffect, useState } from "react";
 
-const API_BASE = process.env.NEXT_PUBLIC_API_BASE_URL || "https://client-server-project-mukamauyisengalea.onrender.com";
+const API_BASE =
+  process.env.NEXT_PUBLIC_API_BASE_URL ||
+  "https://client-server-project-mukamauyisengalea.onrender.com";
+
+const SUPABASE_URL = (process.env.NEXT_PUBLIC_SUPABASE_URL || "").replace(/\/+$/, "");
+const SUPABASE_ANON_KEY = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || "";
+
+const AUTH_STORAGE_KEY = "svsd_supabase_session_v1";
 
 const todayStr = () => new Date().toISOString().slice(0, 10);
 
@@ -26,6 +33,7 @@ export default function StreetVendorDashboardPage() {
   // Auth / Vendor session state
   const [vendorEmail, setVendorEmail] = useState("leamukamauyisenga@gmail.com");
   const [vendorId, setVendorId] = useState("");
+  const [accessToken, setAccessToken] = useState("");
   const [authEmail, setAuthEmail] = useState("leamukamauyisenga@gmail.com");
   const [authPassword, setAuthPassword] = useState("");
   const [isLoggedIn, setIsLoggedIn] = useState(false);
@@ -66,49 +74,86 @@ export default function StreetVendorDashboardPage() {
   const [expenseAmount, setExpenseAmount] = useState("");
   const [expenseDate, setExpenseDate] = useState(todayStr());
 
+  const buildAuthHeaders = useCallback(
+    (tokenOverride) => {
+      const tok = tokenOverride || accessToken;
+      const headers = { "Content-Type": "application/json" };
+      if (tok) {
+        headers.Authorization = `Bearer ${tok}`;
+      }
+      return headers;
+    },
+    [accessToken]
+  );
+
   const readSessionVendor = useCallback(() => {
     try {
+      const saved = window.localStorage.getItem(AUTH_STORAGE_KEY);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (parsed?.access_token && parsed?.user?.id) {
+          setAccessToken(parsed.access_token);
+          setVendorId(parsed.user.id);
+          if (parsed.user.email) {
+            setVendorEmail(parsed.user.email);
+            setAuthEmail(parsed.user.email);
+          }
+          setIsLoggedIn(true);
+          return { token: parsed.access_token, userId: parsed.user.id };
+        }
+      }
+
       for (let i = 0; i < window.localStorage.length; i += 1) {
         const key = window.localStorage.key(i);
         if (!key) continue;
         const raw = window.localStorage.getItem(key);
         if (!raw || !raw.includes("access_token")) continue;
         const parsed = JSON.parse(raw);
+        const tok = parsed?.access_token || parsed?.currentSession?.access_token || parsed?.session?.access_token;
         const user = parsed?.user || parsed?.currentSession?.user || parsed?.session?.user;
-        if (user?.id) {
+        if (tok && user?.id) {
+          setAccessToken(tok);
           setVendorId(user.id);
           if (user.email) {
             setVendorEmail(user.email);
             setAuthEmail(user.email);
           }
           setIsLoggedIn(true);
-          return user.id;
+          return { token: tok, userId: user.id };
         }
       }
     } catch {
       // Ignore storage parse errors
     }
-    return "";
+    return { token: "", userId: "" };
   }, []);
 
   // READ
   const fetchAllData = useCallback(
-    async (explicitVendorId) => {
+    async (explicitVendorId, explicitToken) => {
+      const activeToken = explicitToken !== undefined ? explicitToken : accessToken;
+      if (!activeToken) {
+        setErrorMsg("Authentication required: please sign in again to get a Bearer token.");
+        return;
+      }
+
       setLoading(true);
       setErrorMsg("");
 
       const activeUserId = explicitVendorId !== undefined ? explicitVendorId : vendorId;
-      const userQuery = activeUserId ? `user_id=${encodeURIComponent(activeUserId)}` : "";
+      const userQuery = activeUserId ? `vendor_id=${encodeURIComponent(activeUserId)}` : "";
 
       const salesUrl = `${API_BASE}/api/sales/?sort_by=sale_date&order=desc${userQuery ? `&${userQuery}` : ""}`;
       const expUrl = `${API_BASE}/api/expenses/?sort_by=spent_on&order=desc${userQuery ? `&${userQuery}` : ""}`;
       const weeklyUrl = `${API_BASE}/api/analytics/weekly-profit/${userQuery ? `?${userQuery}` : ""}`;
 
+      const headers = buildAuthHeaders(activeToken);
+
       try {
         const [salesRes, expRes, weeklyRes] = await Promise.all([
-          fetch(salesUrl),
-          fetch(expUrl),
-          fetch(weeklyUrl),
+          fetch(salesUrl, { headers }),
+          fetch(expUrl, { headers }),
+          fetch(weeklyUrl, { headers }),
         ]);
 
         const salesJson = await salesRes.json().catch(() => ({}));
@@ -139,11 +184,11 @@ export default function StreetVendorDashboardPage() {
         if (salesJson?.summary) {
           setSummary(salesJson.summary);
         } else {
-          const tSales = salesRows.reduce(
-            (acc, r) =>
-              acc + Number(r.total_amount ?? Number(r.quantity || 0) * Number(r.unit_price || 0)),
-            0
-          );
+          const tSales = salesRows.reduce((acc, r) => {
+            const q = Number(r.qty ?? r.quantity ?? 0);
+            const p = Number(r.price ?? r.unit_price ?? 0);
+            return acc + Number(r.total_amount ?? q * p);
+          }, 0);
           const tExp = expRows.reduce((acc, r) => acc + Number(r.amount || 0), 0);
           setSummary({
             total_sales: tSales,
@@ -161,18 +206,19 @@ export default function StreetVendorDashboardPage() {
         setLoading(false);
       }
     },
-    [vendorId]
+    [accessToken, vendorId, buildAuthHeaders]
   );
 
   useEffect(() => {
-    const detectedId = readSessionVendor();
-    if (detectedId) {
-      fetchAllData(detectedId);
+    const { token, userId } = readSessionVendor();
+    if (token && userId) {
+      fetchAllData(userId, token);
     }
   }, [readSessionVendor, fetchAllData]);
 
   const handleLogout = () => {
     try {
+      window.localStorage.removeItem(AUTH_STORAGE_KEY);
       const keysToRemove = [];
       for (let i = 0; i < window.localStorage.length; i += 1) {
         const key = window.localStorage.key(i);
@@ -185,6 +231,7 @@ export default function StreetVendorDashboardPage() {
       // Ignore storage errors
     }
     setIsLoggedIn(false);
+    setAccessToken("");
     setVendorId("");
     setAuthPassword("");
     setSales([]);
@@ -197,19 +244,77 @@ export default function StreetVendorDashboardPage() {
     setErrorMsg("");
   };
 
-  const handleAuthSubmit = (e) => {
+  const handleAuthSubmit = async (e) => {
     e.preventDefault();
     setErrorMsg("");
     setSuccessMsg("");
+
     if (!authEmail.trim() || !authPassword.trim()) {
       setErrorMsg("Please enter both email and password.");
       return;
     }
-    const cleanEmail = authEmail.trim();
-    setVendorEmail(cleanEmail);
-    setIsLoggedIn(true);
-    setSuccessMsg(authMode === "login" ? "Signed in successfully." : "Account ready. Signed in.");
-    fetchAllData(vendorId);
+    if (!SUPABASE_URL || !SUPABASE_ANON_KEY) {
+      setErrorMsg("Missing NEXT_PUBLIC_SUPABASE_URL or NEXT_PUBLIC_SUPABASE_ANON_KEY.");
+      return;
+    }
+
+    setSubmitting(true);
+    try {
+      const cleanEmail = authEmail.trim();
+      const endpoint =
+        authMode === "login"
+          ? `${SUPABASE_URL}/auth/v1/token?grant_type=password`
+          : `${SUPABASE_URL}/auth/v1/signup`;
+
+      const res = await fetch(endpoint, {
+        method: "POST",
+        headers: {
+          apikey: SUPABASE_ANON_KEY,
+          Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          email: cleanEmail,
+          password: authPassword,
+        }),
+      });
+
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data?.msg || data?.error_description || data?.message || "Authentication failed.");
+      }
+
+      const token = data?.access_token || data?.session?.access_token || "";
+      const user = data?.user || data?.session?.user || null;
+
+      if (!token || !user?.id) {
+        setSuccessMsg(
+          "Account created! Check your email to confirm your account if email confirmation is enabled, then sign in."
+        );
+        return;
+      }
+
+      window.localStorage.setItem(
+        AUTH_STORAGE_KEY,
+        JSON.stringify({
+          access_token: token,
+          refresh_token: data?.refresh_token || "",
+          user,
+        })
+      );
+
+      setAccessToken(token);
+      setVendorId(user.id);
+      setVendorEmail(user.email || cleanEmail);
+      setAuthPassword("");
+      setIsLoggedIn(true);
+      setSuccessMsg(authMode === "login" ? "Signed in successfully." : "Account created & signed in.");
+      await fetchAllData(user.id, token);
+    } catch (err) {
+      setErrorMsg(err?.message || "Unable to authenticate with Supabase.");
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   // CREATE SALE
@@ -236,16 +341,15 @@ export default function StreetVendorDashboardPage() {
     setSubmitting(true);
     try {
       const payload = {
-        item_name: itemName.trim(),
-        quantity: qtyNum,
-        unit_price: priceNum,
+        item: itemName.trim(),
+        qty: qtyNum,
+        price: priceNum,
         sale_date: saleDate || todayStr(),
       };
-      if (vendorId) payload.user_id = vendorId;
 
       const res = await fetch(`${API_BASE}/api/sales/`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: buildAuthHeaders(),
         body: JSON.stringify(payload),
       });
       const json = await res.json().catch(() => ({}));
@@ -263,7 +367,7 @@ export default function StreetVendorDashboardPage() {
       setUnitPrice("");
       setSaleDate(todayStr());
       setSuccessMsg("Sale created and server profit updated!");
-      await fetchAllData(vendorId);
+      await fetchAllData(vendorId, accessToken);
       setActiveTab("sales");
     } catch (err) {
       setErrorMsg(err?.message || "Failed to save sale.");
@@ -277,14 +381,11 @@ export default function StreetVendorDashboardPage() {
     setErrorMsg("");
     setSuccessMsg("");
     setEditingSaleId(row.id);
-    setEditSaleItem(row.item_name || "");
-    setEditSaleQty(String(row.quantity ?? "1"));
-    const derivedPrice =
-      row.unit_price ??
-      (Number(row.quantity) > 0 && row.total_amount !== undefined
-        ? Number(row.total_amount) / Number(row.quantity)
-        : "");
-    setEditSalePrice(derivedPrice !== "" ? String(derivedPrice) : "");
+    setEditSaleItem(row.item ?? row.item_name ?? "");
+    const qVal = row.qty ?? row.quantity ?? "1";
+    const pVal = row.price ?? row.unit_price ?? "";
+    setEditSaleQty(String(qVal));
+    setEditSalePrice(pVal !== "" ? String(pVal) : "");
     setEditSaleDate(String(row.sale_date || todayStr()).slice(0, 10));
   };
 
@@ -313,15 +414,15 @@ export default function StreetVendorDashboardPage() {
     setSubmitting(true);
     try {
       const payload = {
-        item_name: editSaleItem.trim(),
-        quantity: qtyNum,
-        unit_price: priceNum,
+        item: editSaleItem.trim(),
+        qty: qtyNum,
+        price: priceNum,
         sale_date: editSaleDate || todayStr(),
       };
 
       const res = await fetch(`${API_BASE}/api/sales/${encodeURIComponent(editingSaleId)}/`, {
         method: "PATCH",
-        headers: { "Content-Type": "application/json" },
+        headers: buildAuthHeaders(),
         body: JSON.stringify(payload),
       });
       const json = await res.json().catch(() => ({}));
@@ -336,7 +437,7 @@ export default function StreetVendorDashboardPage() {
 
       setEditingSaleId(null);
       setSuccessMsg("Sale updated and server profit recalculated!");
-      await fetchAllData(vendorId);
+      await fetchAllData(vendorId, accessToken);
     } catch (err) {
       setErrorMsg(err?.message || "Error updating sale.");
     } finally {
@@ -351,6 +452,7 @@ export default function StreetVendorDashboardPage() {
     try {
       const res = await fetch(`${API_BASE}/api/sales/${encodeURIComponent(id)}/`, {
         method: "DELETE",
+        headers: buildAuthHeaders(),
       });
       const json = await res.json().catch(() => ({}));
       if (!res.ok) {
@@ -358,7 +460,7 @@ export default function StreetVendorDashboardPage() {
       }
       if (editingSaleId === id) setEditingSaleId(null);
       setSuccessMsg("Sale deleted.");
-      await fetchAllData(vendorId);
+      await fetchAllData(vendorId, accessToken);
     } catch (err) {
       setErrorMsg(err?.message || "Error deleting sale.");
     }
@@ -387,11 +489,10 @@ export default function StreetVendorDashboardPage() {
         amount: amtNum,
         spent_on: expenseDate || todayStr(),
       };
-      if (vendorId) payload.user_id = vendorId;
 
       const res = await fetch(`${API_BASE}/api/expenses/`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: buildAuthHeaders(),
         body: JSON.stringify(payload),
       });
       const json = await res.json().catch(() => ({}));
@@ -408,7 +509,7 @@ export default function StreetVendorDashboardPage() {
       setExpenseAmount("");
       setExpenseDate(todayStr());
       setSuccessMsg("Expense created and server profit updated!");
-      await fetchAllData(vendorId);
+      await fetchAllData(vendorId, accessToken);
       setActiveTab("expenses");
     } catch (err) {
       setErrorMsg(err?.message || "Failed to save expense.");
@@ -454,7 +555,7 @@ export default function StreetVendorDashboardPage() {
 
       const res = await fetch(`${API_BASE}/api/expenses/${encodeURIComponent(editingExpenseId)}/`, {
         method: "PATCH",
-        headers: { "Content-Type": "application/json" },
+        headers: buildAuthHeaders(),
         body: JSON.stringify(payload),
       });
       const json = await res.json().catch(() => ({}));
@@ -469,7 +570,7 @@ export default function StreetVendorDashboardPage() {
 
       setEditingExpenseId(null);
       setSuccessMsg("Expense updated and server profit recalculated!");
-      await fetchAllData(vendorId);
+      await fetchAllData(vendorId, accessToken);
     } catch (err) {
       setErrorMsg(err?.message || "Error updating expense.");
     } finally {
@@ -484,6 +585,7 @@ export default function StreetVendorDashboardPage() {
     try {
       const res = await fetch(`${API_BASE}/api/expenses/${encodeURIComponent(id)}/`, {
         method: "DELETE",
+        headers: buildAuthHeaders(),
       });
       const json = await res.json().catch(() => ({}));
       if (!res.ok) {
@@ -491,7 +593,7 @@ export default function StreetVendorDashboardPage() {
       }
       if (editingExpenseId === id) setEditingExpenseId(null);
       setSuccessMsg("Expense deleted.");
-      await fetchAllData(vendorId);
+      await fetchAllData(vendorId, accessToken);
     } catch (err) {
       setErrorMsg(err?.message || "Error deleting expense.");
     }
@@ -508,6 +610,7 @@ export default function StreetVendorDashboardPage() {
             MUKAMA UYISENGA Lea/ 223018803
           </p>
           {errorMsg && <div style={styles.alertError}>{errorMsg}</div>}
+          {successMsg && <div style={styles.alertSuccess}>{successMsg}</div>}
           <form onSubmit={handleAuthSubmit}>
             <label style={styles.label}>Email</label>
             <input
@@ -525,13 +628,21 @@ export default function StreetVendorDashboardPage() {
               placeholder="••••••••"
               style={styles.input}
             />
-            <button type="submit" style={styles.primaryBtnFull}>
-              {authMode === "login" ? "Sign In" : "Create Account & Sign In"}
+            <button type="submit" disabled={submitting} style={styles.primaryBtnFull}>
+              {submitting
+                ? "Please wait..."
+                : authMode === "login"
+                  ? "Sign In"
+                  : "Create Account & Sign In"}
             </button>
           </form>
           <button
             type="button"
-            onClick={() => setAuthMode(authMode === "login" ? "signup" : "login")}
+            onClick={() => {
+              setErrorMsg("");
+              setSuccessMsg("");
+              setAuthMode(authMode === "login" ? "signup" : "login");
+            }}
             style={styles.linkBtn}
           >
             {authMode === "login" ? "Need an account? Sign up" : "Already have an account? Sign in"}
@@ -600,7 +711,7 @@ export default function StreetVendorDashboardPage() {
             </div>
             <button
               type="button"
-              onClick={() => fetchAllData(vendorId)}
+              onClick={() => fetchAllData(vendorId, accessToken)}
               style={styles.refreshBtn}
             >
               ↻ Refresh
@@ -644,7 +755,7 @@ export default function StreetVendorDashboardPage() {
               <div style={styles.card}>
                 <h2 style={styles.cardTitle}>Record a Sale</h2>
                 <form onSubmit={handleCreateSale}>
-                  <label style={styles.label}>Item name (item_name)</label>
+                  <label style={styles.label}>Item name (item)</label>
                   <input
                     type="text"
                     placeholder="e.g. Mandazi"
@@ -652,14 +763,14 @@ export default function StreetVendorDashboardPage() {
                     onChange={(e) => setItemName(e.target.value)}
                     style={styles.input}
                   />
-                  <label style={styles.label}>Quantity (quantity)</label>
+                  <label style={styles.label}>Quantity (qty)</label>
                   <input
                     type="text"
                     value={quantity}
                     onChange={(e) => setQuantity(e.target.value)}
                     style={styles.input}
                   />
-                  <label style={styles.label}>Unit price (unit_price - RWF)</label>
+                  <label style={styles.label}>Unit price (price - RWF)</label>
                   <input
                     type="text"
                     placeholder="e.g. 500"
@@ -719,7 +830,7 @@ export default function StreetVendorDashboardPage() {
             <div style={styles.card}>
               <h2 style={styles.cardTitle}>Record a New Sale</h2>
               <form onSubmit={handleCreateSale} style={{ maxWidth: 520 }}>
-                <label style={styles.label}>Item name (item_name)</label>
+                <label style={styles.label}>Item name (item)</label>
                 <input
                   type="text"
                   placeholder="e.g. Mandazi"
@@ -727,14 +838,14 @@ export default function StreetVendorDashboardPage() {
                   onChange={(e) => setItemName(e.target.value)}
                   style={styles.input}
                 />
-                <label style={styles.label}>Quantity (quantity)</label>
+                <label style={styles.label}>Quantity (qty)</label>
                 <input
                   type="text"
                   value={quantity}
                   onChange={(e) => setQuantity(e.target.value)}
                   style={styles.input}
                 />
-                <label style={styles.label}>Unit price (unit_price - RWF)</label>
+                <label style={styles.label}>Unit price (price - RWF)</label>
                 <input
                   type="text"
                   placeholder="e.g. 500"
@@ -879,13 +990,14 @@ export default function StreetVendorDashboardPage() {
                     </thead>
                     <tbody>
                       {sales.map((row) => {
-                        const total = Number(
-                          row.total_amount ?? Number(row.quantity || 0) * Number(row.unit_price || 0)
-                        );
+                        const itemLabel = row.item ?? row.item_name ?? "";
+                        const qtyVal = Number(row.qty ?? row.quantity ?? 0);
+                        const priceVal = Number(row.price ?? row.unit_price ?? 0);
+                        const total = Number(row.total_amount ?? qtyVal * priceVal);
                         return (
                           <tr key={row.id} style={styles.tr}>
-                            <td style={styles.td}>{row.item_name}</td>
-                            <td style={styles.td}>{row.quantity}</td>
+                            <td style={styles.td}>{itemLabel}</td>
+                            <td style={styles.td}>{qtyVal}</td>
                             <td style={styles.td}>{total.toLocaleString("en-US")}</td>
                             <td style={styles.td}>{String(row.sale_date || "").slice(0, 10)}</td>
                             <td style={styles.td}>
