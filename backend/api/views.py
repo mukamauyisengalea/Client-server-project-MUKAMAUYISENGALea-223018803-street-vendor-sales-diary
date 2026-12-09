@@ -229,8 +229,13 @@ def _apply_sorting_and_pagination(items, request, default_sort, allowed_sort_fie
 
 
 def _row_sale_total(row):
-    qty = float(row.get("qty") if row.get("qty") is not None else (row.get("quantity") or 0))
-    price = float(row.get("price") if row.get("price") is not None else (row.get("unit_price") or 0))
+    if row.get("total_amount") is not None:
+        try:
+            return float(row.get("total_amount"))
+        except (ValueError, TypeError):
+            pass
+    qty = float(row.get("quantity") if row.get("quantity") is not None else (row.get("qty") or 0))
+    price = float(row.get("unit_price") if row.get("unit_price") is not None else (row.get("price") or 0))
     return qty * price
 
 
@@ -273,7 +278,7 @@ def sales_list(request):
             data,
             request,
             default_sort="sale_date",
-            allowed_sort_fields={"sale_date", "item", "qty", "price", "created_at"},
+            allowed_sort_fields={"sale_date", "item_name", "quantity", "unit_price", "total_amount", "created_at"},
         )
         if err_msg:
             return JsonResponse({"status": "error", "message": err_msg}, status=400)
@@ -294,17 +299,17 @@ def sales_list(request):
         if err:
             return JsonResponse({"status": "error", "message": err}, status=400)
 
-        item = str(body.get("item") or body.get("item_name") or "").strip()
-        if not item:
-            return JsonResponse({"status": "error", "message": "'item' is required."}, status=400)
+        item_name = str(body.get("item_name") or body.get("item") or "").strip()
+        if not item_name:
+            return JsonResponse({"status": "error", "message": "'item_name' is required."}, status=400)
 
-        raw_qty = body.get("qty") if "qty" in body else body.get("quantity")
-        qty, qty_err = _parse_positive_number(raw_qty, "qty", allow_zero=False)
+        raw_qty = body.get("quantity") if "quantity" in body else body.get("qty")
+        quantity, qty_err = _parse_positive_number(raw_qty, "quantity", allow_zero=False)
         if qty_err:
             return JsonResponse({"status": "error", "message": qty_err}, status=400)
 
-        raw_price = body.get("price") if "price" in body else body.get("unit_price")
-        price, price_err = _parse_positive_number(raw_price, "price", allow_zero=False)
+        raw_price = body.get("unit_price") if "unit_price" in body else body.get("price")
+        unit_price, price_err = _parse_positive_number(raw_price, "unit_price", allow_zero=False)
         if price_err:
             return JsonResponse({"status": "error", "message": price_err}, status=400)
 
@@ -312,11 +317,18 @@ def sales_list(request):
         if date_err:
             return JsonResponse({"status": "error", "message": date_err}, status=400)
 
+        qty_int = int(quantity)
+        total_amount = round(qty_int * float(unit_price), 2)
+        if float(total_amount).is_integer():
+            total_amount = int(total_amount)
+
         record = {
+            "user_id": vendor_id,
             "vendor_id": vendor_id,
-            "item": item,
-            "qty": int(qty),
-            "price": price,
+            "item_name": item_name,
+            "quantity": qty_int,
+            "unit_price": unit_price,
+            "total_amount": total_amount,
             "sale_date": sale_date,
         }
 
@@ -361,27 +373,40 @@ def sales_detail(request, sale_id):
         if not existing:
             return JsonResponse({"status": "error", "message": f"Sale with id '{sale_id}' not found."}, status=404)
 
+        current_row = existing[0]
         updates = {}
 
-        if "item" in body or "item_name" in body:
-            item = str(body.get("item") or body.get("item_name") or "").strip()
-            if not item:
-                return JsonResponse({"status": "error", "message": "'item' cannot be empty."}, status=400)
-            updates["item"] = item
+        if "item_name" in body or "item" in body:
+            item_name = str(body.get("item_name") or body.get("item") or "").strip()
+            if not item_name:
+                return JsonResponse({"status": "error", "message": "'item_name' cannot be empty."}, status=400)
+            updates["item_name"] = item_name
 
-        if "qty" in body or "quantity" in body:
-            raw_qty = body.get("qty") if "qty" in body else body.get("quantity")
-            qty, qty_err = _parse_positive_number(raw_qty, "qty", allow_zero=False)
+        qty_changed = False
+        new_qty = int(current_row.get("quantity") or 0)
+        if "quantity" in body or "qty" in body:
+            raw_qty = body.get("quantity") if "quantity" in body else body.get("qty")
+            quantity, qty_err = _parse_positive_number(raw_qty, "quantity", allow_zero=False)
             if qty_err:
                 return JsonResponse({"status": "error", "message": qty_err}, status=400)
-            updates["qty"] = int(qty)
+            new_qty = int(quantity)
+            updates["quantity"] = new_qty
+            qty_changed = True
 
-        if "price" in body or "unit_price" in body:
-            raw_price = body.get("price") if "price" in body else body.get("unit_price")
-            price, price_err = _parse_positive_number(raw_price, "price", allow_zero=False)
+        price_changed = False
+        new_price = float(current_row.get("unit_price") or 0)
+        if "unit_price" in body or "price" in body:
+            raw_price = body.get("unit_price") if "unit_price" in body else body.get("price")
+            unit_price, price_err = _parse_positive_number(raw_price, "unit_price", allow_zero=False)
             if price_err:
                 return JsonResponse({"status": "error", "message": price_err}, status=400)
-            updates["price"] = price
+            new_price = unit_price
+            updates["unit_price"] = new_price
+            price_changed = True
+
+        if qty_changed or price_changed:
+            calc_total = round(new_qty * float(new_price), 2)
+            updates["total_amount"] = int(calc_total) if float(calc_total).is_integer() else calc_total
 
         if "sale_date" in body:
             sale_date, date_err = _parse_date_str(body.get("sale_date"), "sale_date")
@@ -473,6 +498,7 @@ def expenses_list(request):
             return JsonResponse({"status": "error", "message": date_err}, status=400)
 
         record = {
+            "user_id": vendor_id,
             "vendor_id": vendor_id,
             "note": note,
             "amount": amount,

@@ -2,9 +2,9 @@
 
 import React, { useCallback, useEffect, useState } from "react";
 
-const API_BASE =
-  process.env.NEXT_PUBLIC_API_BASE_URL ||
-  "https://client-server-project-mukamauyisengalea.onrender.com";
+const API_BASE = (
+  process.env.NEXT_PUBLIC_API_BASE_URL || "http://127.0.0.1:8000"
+).replace(/\/+$/, "");
 
 const SUPABASE_URL = (process.env.NEXT_PUBLIC_SUPABASE_URL || "").replace(/\/+$/, "");
 const SUPABASE_ANON_KEY = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || "";
@@ -109,7 +109,10 @@ export default function StreetVendorDashboardPage() {
         const raw = window.localStorage.getItem(key);
         if (!raw || !raw.includes("access_token")) continue;
         const parsed = JSON.parse(raw);
-        const tok = parsed?.access_token || parsed?.currentSession?.access_token || parsed?.session?.access_token;
+        const tok =
+          parsed?.access_token ||
+          parsed?.currentSession?.access_token ||
+          parsed?.session?.access_token;
         const user = parsed?.user || parsed?.currentSession?.user || parsed?.session?.user;
         if (tok && user?.id) {
           setAccessToken(tok);
@@ -143,9 +146,15 @@ export default function StreetVendorDashboardPage() {
       const activeUserId = explicitVendorId !== undefined ? explicitVendorId : vendorId;
       const userQuery = activeUserId ? `vendor_id=${encodeURIComponent(activeUserId)}` : "";
 
-      const salesUrl = `${API_BASE}/api/sales/?sort_by=sale_date&order=desc${userQuery ? `&${userQuery}` : ""}`;
-      const expUrl = `${API_BASE}/api/expenses/?sort_by=spent_on&order=desc${userQuery ? `&${userQuery}` : ""}`;
-      const weeklyUrl = `${API_BASE}/api/analytics/weekly-profit/${userQuery ? `?${userQuery}` : ""}`;
+      const salesUrl = `${API_BASE}/api/sales/?sort_by=sale_date&order=desc${
+        userQuery ? `&${userQuery}` : ""
+      }`;
+      const expUrl = `${API_BASE}/api/expenses/?sort_by=spent_on&order=desc${
+        userQuery ? `&${userQuery}` : ""
+      }`;
+      const weeklyUrl = `${API_BASE}/api/analytics/weekly-profit/${
+        userQuery ? `?${userQuery}` : ""
+      }`;
 
       const headers = buildAuthHeaders(activeToken);
 
@@ -185,8 +194,8 @@ export default function StreetVendorDashboardPage() {
           setSummary(salesJson.summary);
         } else {
           const tSales = salesRows.reduce((acc, r) => {
-            const q = Number(r.qty ?? r.quantity ?? 0);
-            const p = Number(r.price ?? r.unit_price ?? 0);
+            const q = Number(r.quantity ?? r.qty ?? 0);
+            const p = Number(r.unit_price ?? r.price ?? 0);
             return acc + Number(r.total_amount ?? q * p);
           }, 0);
           const tExp = expRows.reduce((acc, r) => acc + Number(r.amount || 0), 0);
@@ -281,7 +290,9 @@ export default function StreetVendorDashboardPage() {
 
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        throw new Error(data?.msg || data?.error_description || data?.message || "Authentication failed.");
+        throw new Error(
+          data?.msg || data?.error_description || data?.message || "Authentication failed."
+        );
       }
 
       const token = data?.access_token || data?.session?.access_token || "";
@@ -308,7 +319,9 @@ export default function StreetVendorDashboardPage() {
       setVendorEmail(user.email || cleanEmail);
       setAuthPassword("");
       setIsLoggedIn(true);
-      setSuccessMsg(authMode === "login" ? "Signed in successfully." : "Account created & signed in.");
+      setSuccessMsg(
+        authMode === "login" ? "Signed in successfully." : "Account created & signed in."
+      );
       await fetchAllData(user.id, token);
     } catch (err) {
       setErrorMsg(err?.message || "Unable to authenticate with Supabase.");
@@ -340,10 +353,15 @@ export default function StreetVendorDashboardPage() {
 
     setSubmitting(true);
     try {
+      const cleanItem = itemName.trim();
+      const qtyInt = Math.trunc(qtyNum);
+      const totalAmt = Number((qtyInt * priceNum).toFixed(2));
+
       const payload = {
-        item: itemName.trim(),
-        qty: qtyNum,
-        price: priceNum,
+        item_name: cleanItem,
+        quantity: qtyInt,
+        unit_price: priceNum,
+        total_amount: totalAmt,
         sale_date: saleDate || todayStr(),
       };
 
@@ -381,9 +399,9 @@ export default function StreetVendorDashboardPage() {
     setErrorMsg("");
     setSuccessMsg("");
     setEditingSaleId(row.id);
-    setEditSaleItem(row.item ?? row.item_name ?? "");
-    const qVal = row.qty ?? row.quantity ?? "1";
-    const pVal = row.price ?? row.unit_price ?? "";
+    setEditSaleItem(row.item_name ?? row.item ?? "");
+    const qVal = row.quantity ?? row.qty ?? "1";
+    const pVal = row.unit_price ?? row.price ?? "";
     setEditSaleQty(String(qVal));
     setEditSalePrice(pVal !== "" ? String(pVal) : "");
     setEditSaleDate(String(row.sale_date || todayStr()).slice(0, 10));
@@ -413,10 +431,15 @@ export default function StreetVendorDashboardPage() {
 
     setSubmitting(true);
     try {
+      const cleanItem = editSaleItem.trim();
+      const qtyInt = Math.trunc(qtyNum);
+      const totalAmt = Number((qtyInt * priceNum).toFixed(2));
+
       const payload = {
-        item: editSaleItem.trim(),
-        qty: qtyNum,
-        price: priceNum,
+        item_name: cleanItem,
+        quantity: qtyInt,
+        unit_price: priceNum,
+        total_amount: totalAmt,
         sale_date: editSaleDate || todayStr(),
       };
 
@@ -755,7 +778,7 @@ export default function StreetVendorDashboardPage() {
               <div style={styles.card}>
                 <h2 style={styles.cardTitle}>Record a Sale</h2>
                 <form onSubmit={handleCreateSale}>
-                  <label style={styles.label}>Item name (item)</label>
+                  <label style={styles.label}>Item name (item_name)</label>
                   <input
                     type="text"
                     placeholder="e.g. Mandazi"
@@ -763,14 +786,14 @@ export default function StreetVendorDashboardPage() {
                     onChange={(e) => setItemName(e.target.value)}
                     style={styles.input}
                   />
-                  <label style={styles.label}>Quantity (qty)</label>
+                  <label style={styles.label}>Quantity (quantity)</label>
                   <input
                     type="text"
                     value={quantity}
                     onChange={(e) => setQuantity(e.target.value)}
                     style={styles.input}
                   />
-                  <label style={styles.label}>Unit price (price - RWF)</label>
+                  <label style={styles.label}>Unit price (unit_price - RWF)</label>
                   <input
                     type="text"
                     placeholder="e.g. 500"
@@ -830,7 +853,7 @@ export default function StreetVendorDashboardPage() {
             <div style={styles.card}>
               <h2 style={styles.cardTitle}>Record a New Sale</h2>
               <form onSubmit={handleCreateSale} style={{ maxWidth: 520 }}>
-                <label style={styles.label}>Item name (item)</label>
+                <label style={styles.label}>Item name (item_name)</label>
                 <input
                   type="text"
                   placeholder="e.g. Mandazi"
@@ -838,14 +861,14 @@ export default function StreetVendorDashboardPage() {
                   onChange={(e) => setItemName(e.target.value)}
                   style={styles.input}
                 />
-                <label style={styles.label}>Quantity (qty)</label>
+                <label style={styles.label}>Quantity (quantity)</label>
                 <input
                   type="text"
                   value={quantity}
                   onChange={(e) => setQuantity(e.target.value)}
                   style={styles.input}
                 />
-                <label style={styles.label}>Unit price (price - RWF)</label>
+                <label style={styles.label}>Unit price (unit_price - RWF)</label>
                 <input
                   type="text"
                   placeholder="e.g. 500"
@@ -990,9 +1013,9 @@ export default function StreetVendorDashboardPage() {
                     </thead>
                     <tbody>
                       {sales.map((row) => {
-                        const itemLabel = row.item ?? row.item_name ?? "";
-                        const qtyVal = Number(row.qty ?? row.quantity ?? 0);
-                        const priceVal = Number(row.price ?? row.unit_price ?? 0);
+                        const itemLabel = row.item_name ?? row.item ?? "";
+                        const qtyVal = Number(row.quantity ?? row.qty ?? 0);
+                        const priceVal = Number(row.unit_price ?? row.price ?? 0);
                         const total = Number(row.total_amount ?? qtyVal * priceVal);
                         return (
                           <tr key={row.id} style={styles.tr}>
@@ -1108,7 +1131,9 @@ export default function StreetVendorDashboardPage() {
                       {expenses.map((row) => (
                         <tr key={row.id} style={styles.tr}>
                           <td style={styles.td}>{row.note}</td>
-                          <td style={styles.td}>{Number(row.amount || 0).toLocaleString("en-US")}</td>
+                          <td style={styles.td}>
+                            {Number(row.amount || 0).toLocaleString("en-US")}
+                          </td>
                           <td style={styles.td}>{String(row.spent_on || "").slice(0, 10)}</td>
                           <td style={styles.td}>
                             <div style={styles.actionRow}>
